@@ -9,8 +9,10 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@prisma/adapter-mariadb": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.10",
     "html5-qrcode": "^2.3.9",
     "jsonwebtoken": "^9.0.3",
     "next": "15.5.31",
@@ -35,6 +37,7 @@
     "eslint-config-next": "15.5.31",
     "prisma": "^7.10.1",
     "tailwindcss": "^4",
+    "tsx": "^4.23.16",
     "typescript": "^5",
     "vitest": "^5.1.2"
   }

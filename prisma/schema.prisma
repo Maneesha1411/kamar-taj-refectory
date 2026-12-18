@@ -1,0 +1,109 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum Role {
+  STUDENT
+  STAFF
+  ADMIN
+}
+
+enum DietaryPreference {
+  VEG
+  NON_VEG
+  JAIN
+}
+
+enum MealType {
+  BREAKFAST
+  LUNCH
+  DINNER
+}
+
+enum MealState {
+  OPEN
+  LOCKED
+  SERVING
+  CLOSED
+}
+
+enum BookingStatus {
+  OPTED_IN
+  OPTED_OUT
+}
+
+enum LedgerEntryType {
+  MEAL_CHARGE
+  REBATE
+}
+
+model User {
+  id                Int               @id @default(autoincrement())
+  name              String
+  email             String            @unique
+  passwordHash      String
+  role              Role              @default(STUDENT)
+  dietaryPreference DietaryPreference @default(VEG)
+  createdAt         DateTime          @default(now())
+
+  bookings           Booking[]
+  redemptionsScanned Redemption[]  @relation("ScannedByStaff")
+  ledgerEntries      LedgerEntry[]
+}
+
+model Meal {
+  id           Int       @id @default(autoincrement())
+  date         DateTime  @db.Date
+  type         MealType
+  cutoffAt     DateTime
+  serveStartAt DateTime
+  serveEndAt   DateTime
+  state        MealState @default(OPEN)
+  pricePaise   Int
+
+  bookings      Booking[]
+  ledgerEntries LedgerEntry[]
+
+  @@unique([date, type])
+}
+
+model Booking {
+  id        Int           @id @default(autoincrement())
+  userId    Int
+  mealId    Int
+  status    BookingStatus @default(OPTED_IN)
+  updatedAt DateTime      @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id])
+  meal        Meal         @relation(fields: [mealId], references: [id])
+  redemptions Redemption[]
+
+  @@unique([userId, mealId])
+}
+
+model Redemption {
+  id          Int      @id @default(autoincrement())
+  bookingId   Int
+  scannedById Int
+  scannedAt   DateTime @default(now())
+
+  booking   Booking @relation(fields: [bookingId], references: [id])
+  scannedBy User    @relation("ScannedByStaff", fields: [scannedById], references: [id])
+}
+
+model LedgerEntry {
+  id          Int             @id @default(autoincrement())
+  userId      Int
+  mealId      Int?
+  type        LedgerEntryType
+  amountPaise Int
+  createdAt   DateTime        @default(now())
+
+  user User  @relation(fields: [userId], references: [id])
+  meal Meal? @relation(fields: [mealId], references: [id])
+}
