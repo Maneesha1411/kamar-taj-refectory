@@ -19,3 +19,16 @@
    npm run dev
    ```
 5. Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+## Meal State Machine
+
+Each meal advances automatically through four states based on UTC timestamps (`node-cron` every minute, or manually via `POST /api/admin/advance-states`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> OPEN: Meal created
+    OPEN --> LOCKED: cutoffAt <= UTC_TIMESTAMP() (creates MEAL_CHARGE entries)
+    LOCKED --> SERVING: serveStartAt <= UTC_TIMESTAMP()
+    SERVING --> CLOSED: serveEndAt <= UTC_TIMESTAMP()
+    CLOSED --> [*]
+```
