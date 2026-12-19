@@ -79,16 +79,16 @@ model Booking {
   status    BookingStatus @default(OPTED_IN)
   updatedAt DateTime      @updatedAt
 
-  user        User         @relation(fields: [userId], references: [id])
-  meal        Meal         @relation(fields: [mealId], references: [id])
-  redemptions Redemption[]
+  user        User        @relation(fields: [userId], references: [id])
+  meal        Meal        @relation(fields: [mealId], references: [id])
+  redemption  Redemption?
 
   @@unique([userId, mealId])
 }
 
 model Redemption {
   id          Int      @id @default(autoincrement())
-  bookingId   Int
+  bookingId   Int      @unique
   scannedById Int
   scannedAt   DateTime @default(now())
 

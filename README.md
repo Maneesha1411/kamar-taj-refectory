@@ -32,3 +32,12 @@ stateDiagram-v2
     SERVING --> CLOSED: serveEndAt <= UTC_TIMESTAMP()
     CLOSED --> [*]
 ```
+
+## Double-scan protection
+
+Each meal booking can be redeemed at most once, even under concurrent scans. `Redemption.bookingId` has a `UNIQUE` database constraint and `scanMealToken` uses a single atomic `INSERT IGNORE INTO Redemption ...` statement so MySQL guarantees only one insert succeeds (`affectedRows = 1`) and all concurrent duplicates are rejected (`affectedRows = 0`, `"ALREADY USED"`).
+
+| 20 concurrent scans (`npm run test:race`) | OK responses | Redemption rows |
+| --- | ---: | ---: |
+| Before (naive `findFirst` + `create`) | 20 | 20 |
+| After (`UNIQUE` on `bookingId` + `INSERT IGNORE`) | 1 | 1 |

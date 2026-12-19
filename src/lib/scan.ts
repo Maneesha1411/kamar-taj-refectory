@@ -24,9 +24,17 @@ export type ScanOutcome =
       processingMs: number;
     };
 
-// Verifies a student's QR token and records a meal redemption on behalf of a staff member.
-// Intentionally uses a naive check-then-insert (findFirst + create) without a transaction
-// or unique constraint so a concurrent double-scan race condition can be demonstrated later.
+// Verifies a student's QR token and atomically records a single meal redemption.
+//
+// Why check-then-insert fails under concurrency:
+//   If two staff scanners call findFirst() at the same time before either has inserted,
+//   both see "no redemption yet" and both proceed to INSERT, creating duplicate redemptions.
+//
+// Why a UNIQUE constraint on Redemption.bookingId + INSERT IGNORE fixes it:
+//   MySQL enforces the unique index atomically inside the storage engine. When 20
+//   concurrent requests run INSERT IGNORE for the same bookingId, the database
+//   guarantees that exactly one insert wins (affectedRows = 1) and all others are
+//   ignored without error (affectedRows = 0 -> "ALREADY USED").
 export async function scanMealToken(
   token: string,
   staffUserId: number
@@ -88,13 +96,13 @@ export async function scanMealToken(
     };
   }
 
-  // 3. Naive check-then-insert gap: check if a Redemption already exists (findFirst).
-  const existingRedemption = await prisma.redemption.findFirst({
-    where: { bookingId: booking.id },
-    select: { id: true },
-  });
+  // 3. Atomically attempt to insert the single allowed Redemption row for this booking.
+  const affectedRows = await prisma.$executeRaw`
+    INSERT IGNORE INTO \`Redemption\` (\`bookingId\`, \`scannedById\`, \`scannedAt\`)
+    VALUES (${booking.id}, ${staffUserId}, UTC_TIMESTAMP(3))
+  `;
 
-  if (existingRedemption) {
+  if (affectedRows === 0) {
     return {
       ok: false,
       status: "ALREADY USED",
@@ -104,16 +112,9 @@ export async function scanMealToken(
     };
   }
 
-  // 4. Create the Redemption row if none was found above.
-  const redemption = await prisma.redemption.create({
-    data: {
-      bookingId: booking.id,
-      scannedById: staffUserId,
-    },
-    select: {
-      id: true,
-      scannedAt: true,
-    },
+  const redemption = await prisma.redemption.findUnique({
+    where: { bookingId: booking.id },
+    select: { id: true, scannedAt: true },
   });
 
   return {
@@ -121,8 +122,8 @@ export async function scanMealToken(
     status: "OK",
     studentName: booking.user.name,
     dietaryPreference: booking.user.dietaryPreference,
-    redemptionId: redemption.id,
-    scannedAtIso: redemption.scannedAt.toISOString(),
+    redemptionId: redemption?.id ?? 0,
+    scannedAtIso: (redemption?.scannedAt ?? new Date()).toISOString(),
     processingMs: Date.now() - startedAtMs,
   };
 }
