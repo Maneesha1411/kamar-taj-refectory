@@ -1,0 +1,717 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import type { AdminDashboardData, AdminMealSummary } from "@/lib/adminDashboard";
+
+interface AdminDashboardClientProps {
+  data: AdminDashboardData;
+  initialNowMs: number;
+}
+
+const FORECAST_TOOLTIP =
+  "Forecast = optedIn * (1 - noShowRate), where noShowRate is the average of (optedIn - redeemed) / optedIn over the last 14 CLOSED meals of the same type.";
+
+// Formats a UTC ISO timestamp as a readable IST date/time string.
+function formatIstDateTime(isoString: string): string {
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "Asia/Kolkata",
+  }).format(new Date(isoString));
+}
+
+// Formats a YYYY-MM-DD date string as "25 Dec" for feedback messages.
+function formatShortDayMonth(dateIso: string): string {
+  const date = new Date(`${dateIso}T00:00:00.000Z`);
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  }).format(date);
+}
+
+// Formats a UTC ISO timestamp into YYYY-MM-DDTHH:mm in Asia/Kolkata for datetime-local inputs.
+function toIstDatetimeLocalValue(isoString: string): string {
+  const istMs = new Date(isoString).getTime() + 330 * 60 * 1000;
+  return new Date(istMs).toISOString().slice(0, 16);
+}
+
+// Formats remaining milliseconds until cutoff into a compact countdown string.
+function formatCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(remainingMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+  return `${seconds}s`;
+}
+
+// Renders the admin operations dashboard: today's meals, forecasts, state trigger, and meal CRUD.
+export function AdminDashboardClient({
+  data,
+  initialNowMs,
+}: AdminDashboardClientProps) {
+  const router = useRouter();
+  const [nowMs, setNowMs] = useState<number>(initialNowMs);
+
+  // Advance-states button feedback (kept at the top near the button).
+  const [advancing, setAdvancing] = useState<boolean>(false);
+  const [advanceFeedback, setAdvanceFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Create-meal form state (IST inputs) and card-local feedback.
+  const [date, setDate] = useState<string>(data.todayDateIso);
+  const [type, setType] = useState<"BREAKFAST" | "LUNCH" | "DINNER">("LUNCH");
+  const [cutoffIst, setCutoffIst] = useState<string>(
+    `${data.todayDateIso}T09:00`
+  );
+  const [serveStartIst, setServeStartIst] = useState<string>(
+    `${data.todayDateIso}T12:30`
+  );
+  const [serveEndIst, setServeEndIst] = useState<string>(
+    `${data.todayDateIso}T14:30`
+  );
+  const [priceRupees, setPriceRupees] = useState<string>("70");
+  const [creatingMeal, setCreatingMeal] = useState<boolean>(false);
+  const [createFeedback, setCreateFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Inline row-edit state and row-local error message.
+  const [editingRowId, setEditingRowId] = useState<number | null>(null);
+  const [editDate, setEditDate] = useState<string>("");
+  const [editType, setEditType] = useState<"BREAKFAST" | "LUNCH" | "DINNER">(
+    "LUNCH"
+  );
+  const [editCutoffIst, setEditCutoffIst] = useState<string>("");
+  const [editServeStartIst, setEditServeStartIst] = useState<string>("");
+  const [editServeEndIst, setEditServeEndIst] = useState<string>("");
+  const [editPriceRupees, setEditPriceRupees] = useState<string>("");
+  const [savingRow, setSavingRow] = useState<boolean>(false);
+  const [rowEditError, setRowEditError] = useState<string | null>(null);
+
+  // Briefly highlights a newly created or updated row in the meals table.
+  const [highlightedMealId, setHighlightedMealId] = useState<number | null>(
+    null
+  );
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Highlights a table row for 3 seconds after a create or edit succeeds.
+  function flashRowHighlight(mealId: number): void {
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    setHighlightedMealId(mealId);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedMealId(null);
+    }, 3000);
+  }
+
+  // Resets the Create Meal form inputs back to blank/default values after a successful create.
+  function clearCreateForm(): void {
+    setDate("");
+    setType("LUNCH");
+    setCutoffIst("");
+    setServeStartIst("");
+    setServeEndIst("");
+    setPriceRupees("");
+  }
+
+  // Calls POST /api/admin/advance-states to manually run the meal state machine.
+  async function handleAdvanceStates(): Promise<void> {
+    setAdvancing(true);
+    setAdvanceFeedback(null);
+
+    try {
+      const response = await fetch("/api/admin/advance-states", {
+        method: "POST",
+      });
+      const result = (await response.json()) as {
+        error?: string;
+        lockedCount?: number;
+        servingCount?: number;
+        closedCount?: number;
+        chargesCreated?: number;
+      };
+
+      if (!response.ok) {
+        setAdvanceFeedback({
+          kind: "error",
+          text: result.error ?? "Failed to advance meal states",
+        });
+        return;
+      }
+
+      setAdvanceFeedback({
+        kind: "success",
+        text: `States advanced — Locked: ${result.lockedCount ?? 0}, Serving: ${result.servingCount ?? 0}, Closed: ${result.closedCount ?? 0}, Charges created: ${result.chargesCreated ?? 0}`,
+      });
+      router.refresh();
+    } catch {
+      setAdvanceFeedback({
+        kind: "error",
+        text: "Network error while advancing states",
+      });
+    } finally {
+      setAdvancing(false);
+    }
+  }
+
+  // Submits the Create Meal form and displays feedback directly below the button.
+  async function handleCreateMeal(
+    event: FormEvent<HTMLFormElement>
+  ): Promise<void> {
+    event.preventDefault();
+    setCreatingMeal(true);
+    setCreateFeedback(null);
+
+    const parsedRupees = Number(priceRupees);
+    const pricePaise = Math.round(parsedRupees * 100);
+    if (!Number.isFinite(parsedRupees) || pricePaise <= 0) {
+      setCreateFeedback({
+        kind: "error",
+        text: "Price must be a positive number",
+      });
+      setCreatingMeal(false);
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/admin/meals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date,
+          type,
+          cutoffIst,
+          serveStartIst,
+          serveEndIst,
+          pricePaise,
+        }),
+      });
+
+      const result = (await response.json()) as {
+        error?: string;
+        meal?: { id: number };
+      };
+
+      if (!response.ok) {
+        setCreateFeedback({
+          kind: "error",
+          text: result.error ?? "Failed to create meal",
+        });
+        return;
+      }
+
+      setCreateFeedback({
+        kind: "success",
+        text: `Meal created: ${formatShortDayMonth(date)} ${type}`,
+      });
+      clearCreateForm();
+      if (result.meal?.id) {
+        flashRowHighlight(result.meal.id);
+      }
+      router.refresh();
+    } catch {
+      setCreateFeedback({
+        kind: "error",
+        text: "Network error while creating meal",
+      });
+    } finally {
+      setCreatingMeal(false);
+    }
+  }
+
+  // Opens inline editing for a specific meal row in the table.
+  function startEditingRow(meal: AdminMealSummary): void {
+    setEditingRowId(meal.id);
+    setEditDate(meal.dateIso);
+    setEditType(meal.type);
+    setEditCutoffIst(toIstDatetimeLocalValue(meal.cutoffAtIso));
+    setEditServeStartIst(toIstDatetimeLocalValue(meal.serveStartAtIso));
+    setEditServeEndIst(toIstDatetimeLocalValue(meal.serveEndAtIso));
+    setEditPriceRupees((meal.pricePaise / 100).toString());
+    setRowEditError(null);
+  }
+
+  // Cancels inline row editing.
+  function cancelEditingRow(): void {
+    setEditingRowId(null);
+    setRowEditError(null);
+  }
+
+  // Saves inline edits for a meal row via PATCH /api/admin/meals/[id].
+  async function handleSaveRow(mealId: number): Promise<void> {
+    setSavingRow(true);
+    setRowEditError(null);
+
+    const parsedRupees = Number(editPriceRupees);
+    const pricePaise = Math.round(parsedRupees * 100);
+    if (!Number.isFinite(parsedRupees) || pricePaise <= 0) {
+      setRowEditError("Price must be a positive number");
+      setSavingRow(false);
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/admin/meals/${mealId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: editDate,
+          type: editType,
+          cutoffIst: editCutoffIst,
+          serveStartIst: editServeStartIst,
+          serveEndIst: editServeEndIst,
+          pricePaise,
+        }),
+      });
+
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        setRowEditError(result.error ?? "Failed to update meal");
+        return;
+      }
+
+      setEditingRowId(null);
+      flashRowHighlight(mealId);
+      router.refresh();
+    } catch {
+      setRowEditError("Network error while saving meal");
+    } finally {
+      setSavingRow(false);
+    }
+  }
+
+  return (
+    <div className="space-y-8">
+      {/* Today's Meals */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold text-slate-900">
+            Today&apos;s Meals ({data.todayDateIso})
+          </h2>
+          <button
+            type="button"
+            onClick={handleAdvanceStates}
+            disabled={advancing}
+            className="rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+          >
+            {advancing ? "Advancing..." : "Advance states now"}
+          </button>
+        </div>
+
+        {advanceFeedback && (
+          <div
+            className={`rounded-lg border px-4 py-3 text-sm ${
+              advanceFeedback.kind === "error"
+                ? "border-red-200 bg-red-50 text-red-700"
+                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            {advanceFeedback.text}
+          </div>
+        )}
+
+        {data.todaysMeals.length === 0 ? (
+          <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+            No meals scheduled for today.
+          </p>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-3">
+            {data.todaysMeals.map((meal) => {
+              const remainingMs = new Date(meal.cutoffAtIso).getTime() - nowMs;
+              return (
+                <div
+                  key={meal.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-900">
+                      {meal.type}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800">
+                      {meal.state}
+                    </span>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <p className="text-xs text-slate-500">Opted In</p>
+                      <p className="text-xl font-bold text-slate-900">
+                        {meal.optedInCount}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Redeemed</p>
+                      <p className="text-xl font-bold text-emerald-700">
+                        {meal.redeemedCount}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="mt-4 text-xs text-slate-600">
+                    {remainingMs > 0
+                      ? `Cutoff in ${formatCountdown(remainingMs)}`
+                      : `Cutoff passed (${formatIstDateTime(meal.cutoffAtIso)} IST)`}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Head-Count Forecast */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-semibold text-slate-900">
+            Head-Count Forecast (Upcoming Meals)
+          </h2>
+          <span
+            title={FORECAST_TOOLTIP}
+            className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-slate-300 text-xs font-semibold text-slate-600"
+          >
+            ?
+          </span>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                <th className="px-4 py-3 font-semibold">Date</th>
+                <th className="px-4 py-3 font-semibold">Meal</th>
+                <th className="px-4 py-3 font-semibold">State</th>
+                <th className="px-4 py-3 font-semibold">Opted In</th>
+                <th className="px-4 py-3 font-semibold">No-Show Rate</th>
+                <th
+                  className="px-4 py-3 font-semibold"
+                  title={FORECAST_TOOLTIP}
+                >
+                  Forecast (?)
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {data.upcomingMeals
+                .filter((meal) => meal.state !== "CLOSED")
+                .map((meal) => (
+                  <tr key={meal.id}>
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      {meal.dateIso}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">{meal.type}</td>
+                    <td className="px-4 py-3 text-slate-700">{meal.state}</td>
+                    <td className="px-4 py-3 text-slate-900">
+                      {meal.optedInCount}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {meal.hasHistory
+                        ? `${(meal.noShowRate * 100).toFixed(1)}%`
+                        : "no history yet"}
+                    </td>
+                    <td
+                      className="px-4 py-3 font-semibold text-amber-700"
+                      title={FORECAST_TOOLTIP}
+                    >
+                      {meal.forecastHeadcount}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Create / Edit Meals */}
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold text-slate-900">
+          Create / Edit Meals (IST)
+        </h2>
+
+        <form
+          onSubmit={handleCreateMeal}
+          className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-3"
+        >
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Date
+            </label>
+            <input
+              type="date"
+              required
+              value={date}
+              placeholder={data.todayDateIso}
+              onChange={(e) => setDate(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Type
+            </label>
+            <select
+              value={type}
+              onChange={(e) =>
+                setType(e.target.value as "BREAKFAST" | "LUNCH" | "DINNER")
+              }
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900"
+            >
+              <option value="BREAKFAST">BREAKFAST</option>
+              <option value="LUNCH">LUNCH</option>
+              <option value="DINNER">DINNER</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Price (₹)
+            </label>
+            <input
+              type="number"
+              required
+              min="1"
+              step="1"
+              value={priceRupees}
+              placeholder="70"
+              onChange={(e) => setPriceRupees(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Cutoff (IST)
+            </label>
+            <input
+              type="datetime-local"
+              required
+              value={cutoffIst}
+              placeholder={`${data.todayDateIso}T09:00`}
+              onChange={(e) => setCutoffIst(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Serve Start (IST)
+            </label>
+            <input
+              type="datetime-local"
+              required
+              value={serveStartIst}
+              placeholder={`${data.todayDateIso}T12:30`}
+              onChange={(e) => setServeStartIst(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Serve End (IST)
+            </label>
+            <input
+              type="datetime-local"
+              required
+              value={serveEndIst}
+              placeholder={`${data.todayDateIso}T14:30`}
+              onChange={(e) => setServeEndIst(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
+          <div className="space-y-3 md:col-span-3">
+            <button
+              type="submit"
+              disabled={creatingMeal}
+              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {creatingMeal ? "Creating…" : "Create Meal"}
+            </button>
+
+            {createFeedback && (
+              <div
+                className={`rounded-lg border px-4 py-2.5 text-sm ${
+                  createFeedback.kind === "error"
+                    ? "border-red-200 bg-red-50 text-red-700"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                }`}
+              >
+                {createFeedback.text}
+              </div>
+            )}
+          </div>
+        </form>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                <th className="px-4 py-3 font-semibold">Date</th>
+                <th className="px-4 py-3 font-semibold">Type</th>
+                <th className="px-4 py-3 font-semibold">Cutoff (IST)</th>
+                <th className="px-4 py-3 font-semibold">Serve Window (IST)</th>
+                <th className="px-4 py-3 font-semibold">Price</th>
+                <th className="px-4 py-3 font-semibold">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {data.upcomingMeals.map((meal) => {
+                const isEditing = editingRowId === meal.id;
+                const isHighlighted = highlightedMealId === meal.id;
+
+                if (isEditing) {
+                  return (
+                    <tr key={meal.id} className="bg-amber-50/40 align-top">
+                      <td className="px-3 py-3">
+                        <input
+                          type="date"
+                          value={editDate}
+                          onChange={(e) => setEditDate(e.target.value)}
+                          className="w-36 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        />
+                      </td>
+                      <td className="px-3 py-3">
+                        <select
+                          value={editType}
+                          onChange={(e) =>
+                            setEditType(
+                              e.target.value as "BREAKFAST" | "LUNCH" | "DINNER"
+                            )
+                          }
+                          className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        >
+                          <option value="BREAKFAST">BREAKFAST</option>
+                          <option value="LUNCH">LUNCH</option>
+                          <option value="DINNER">DINNER</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-3">
+                        <input
+                          type="datetime-local"
+                          value={editCutoffIst}
+                          onChange={(e) => setEditCutoffIst(e.target.value)}
+                          className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        />
+                      </td>
+                      <td className="space-y-1 px-3 py-3">
+                        <input
+                          type="datetime-local"
+                          value={editServeStartIst}
+                          onChange={(e) => setEditServeStartIst(e.target.value)}
+                          className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        />
+                        <input
+                          type="datetime-local"
+                          value={editServeEndIst}
+                          onChange={(e) => setEditServeEndIst(e.target.value)}
+                          className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        />
+                      </td>
+                      <td className="px-3 py-3">
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={editPriceRupees}
+                          onChange={(e) => setEditPriceRupees(e.target.value)}
+                          className="w-20 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                        />
+                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingRow}
+                            onClick={() => void handleSaveRow(meal.id)}
+                            className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {savingRow ? "Saving…" : "Save"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingRow}
+                            onClick={cancelEditingRow}
+                            className="rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                          >
+                            Cancel
+                          </button>
+                          {rowEditError && (
+                            <span className="text-xs font-medium text-red-600">
+                              {rowEditError}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }
+
+                return (
+                  <tr
+                    key={meal.id}
+                    className={`transition-colors duration-500 ${
+                      isHighlighted ? "bg-emerald-50" : ""
+                    }`}
+                  >
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      {meal.dateIso}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">{meal.type}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {formatIstDateTime(meal.cutoffAtIso)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {formatIstDateTime(meal.serveStartAtIso)} –{" "}
+                      {formatIstDateTime(meal.serveEndAtIso)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-900">
+                      ₹{(meal.pricePaise / 100).toFixed(0)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => startEditingRow(meal)}
+                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Edit
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
