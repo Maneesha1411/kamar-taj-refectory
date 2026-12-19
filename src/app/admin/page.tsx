@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AdminDashboardClient } from "@/components/AdminDashboardClient";
 import { LogoutButton } from "@/components/LogoutButton";
@@ -26,7 +27,15 @@ export default async function AdminDashboardPage() {
               Signed in as {user.name} ({user.email})
             </p>
           </div>
-          <LogoutButton />
+          <div className="flex items-center gap-3">
+            <Link
+              href="/admin/billing"
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Monthly Billing
+            </Link>
+            <LogoutButton />
+          </div>
         </header>
 
         <AdminDashboardClient data={data} initialNowMs={initialNowMs} />

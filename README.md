@@ -58,3 +58,13 @@ To test on a phone, expose your local Next.js server over an HTTPS tunnel:
   ```
 
 Open the generated `https://...` URL on your phone, log in as `staff1@kamartaj.edu` / `password123`, and navigate to `/staff/scan`.
+
+## Money Flow & Rebates
+
+- Every student has a fixed monthly mess fee (`MONTHLY_FEE_PAISE` in `.env`).
+- When a meal transitions from `OPEN` to `LOCKED` at `cutoffAt`, a single database transaction creates:
+  - A `MEAL_CHARGE` ledger entry (`pricePaise`) for each `OPTED_IN` booking.
+  - A `REBATE` ledger entry (`pricePaise`) for each `OPTED_OUT` booking.
+- Ledger entries use a `UNIQUE` constraint on `(userId, mealId, type)` with `INSERT IGNORE`, so re-running state transitions never creates duplicate entries.
+- **No booking row**: A student with no `Booking` row for a meal receives neither a charge nor a rebate.
+- **Monthly statement**: `finalAmountDue = max(0, MONTHLY_FEE_PAISE - sum(REBATE))` — the final amount due can never go below `0`. Opted-in no-shows earn no rebate.

@@ -5,14 +5,17 @@ export interface AdvanceMealStatesResult {
   servingCount: number;
   closedCount: number;
   chargesCreated: number;
+  rebatesCreated: number;
 }
 
 // Advances all meals through OPEN -> LOCKED -> SERVING -> CLOSED using conditional
-// UTC_TIMESTAMP() updates so repeated runs are idempotent, and creates MEAL_CHARGE
-// ledger entries for every OPTED_IN booking when a meal transitions to LOCKED.
+// UTC_TIMESTAMP() updates so repeated runs are idempotent. When a meal moves to LOCKED,
+// creates MEAL_CHARGE entries for OPTED_IN bookings and REBATE entries for OPTED_OUT
+// bookings inside the same transaction using INSERT IGNORE + UNIQUE (userId, mealId, type).
+// Students with no Booking row for the meal receive neither a charge nor a rebate.
 export async function advanceMealStates(): Promise<AdvanceMealStatesResult> {
   return prisma.$transaction(async (tx) => {
-    // Lock OPEN meals ready to transition so concurrent runs cannot double-charge.
+    // Lock OPEN meals ready to transition so concurrent runs cannot double-process them.
     const mealsToLock = await tx.$queryRaw<Array<{ id: number }>>`
       SELECT \`id\`
       FROM \`Meal\`
@@ -29,24 +32,28 @@ export async function advanceMealStates(): Promise<AdvanceMealStatesResult> {
     `;
 
     let chargesCreated = 0;
+    let rebatesCreated = 0;
 
     for (const meal of mealsToLock) {
-      const inserted = await tx.$executeRaw`
-        INSERT INTO \`LedgerEntry\` (\`userId\`, \`mealId\`, \`type\`, \`amountPaise\`, \`createdAt\`)
+      const insertedCharges = await tx.$executeRaw`
+        INSERT IGNORE INTO \`LedgerEntry\` (\`userId\`, \`mealId\`, \`type\`, \`amountPaise\`, \`createdAt\`)
         SELECT b.\`userId\`, m.\`id\`, 'MEAL_CHARGE', m.\`pricePaise\`, UTC_TIMESTAMP(3)
         FROM \`Booking\` b
         INNER JOIN \`Meal\` m ON m.\`id\` = b.\`mealId\`
         WHERE b.\`mealId\` = ${meal.id}
           AND b.\`status\` = 'OPTED_IN'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM \`LedgerEntry\` le
-            WHERE le.\`userId\` = b.\`userId\`
-              AND le.\`mealId\` = b.\`mealId\`
-              AND le.\`type\` = 'MEAL_CHARGE'
-          )
       `;
-      chargesCreated += inserted;
+      chargesCreated += insertedCharges;
+
+      const insertedRebates = await tx.$executeRaw`
+        INSERT IGNORE INTO \`LedgerEntry\` (\`userId\`, \`mealId\`, \`type\`, \`amountPaise\`, \`createdAt\`)
+        SELECT b.\`userId\`, m.\`id\`, 'REBATE', m.\`pricePaise\`, UTC_TIMESTAMP(3)
+        FROM \`Booking\` b
+        INNER JOIN \`Meal\` m ON m.\`id\` = b.\`mealId\`
+        WHERE b.\`mealId\` = ${meal.id}
+          AND b.\`status\` = 'OPTED_OUT'
+      `;
+      rebatesCreated += insertedRebates;
     }
 
     const servingCount = await tx.$executeRaw`
@@ -68,6 +75,7 @@ export async function advanceMealStates(): Promise<AdvanceMealStatesResult> {
       servingCount,
       closedCount,
       chargesCreated,
+      rebatesCreated,
     };
   });
 }

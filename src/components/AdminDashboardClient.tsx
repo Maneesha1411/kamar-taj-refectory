@@ -157,6 +157,7 @@ export function AdminDashboardClient({
         servingCount?: number;
         closedCount?: number;
         chargesCreated?: number;
+        rebatesCreated?: number;
       };
 
       if (!response.ok) {
@@ -169,7 +170,7 @@ export function AdminDashboardClient({
 
       setAdvanceFeedback({
         kind: "success",
-        text: `States advanced — Locked: ${result.lockedCount ?? 0}, Serving: ${result.servingCount ?? 0}, Closed: ${result.closedCount ?? 0}, Charges created: ${result.chargesCreated ?? 0}`,
+        text: `States advanced — Locked: ${result.lockedCount ?? 0}, Serving: ${result.servingCount ?? 0}, Closed: ${result.closedCount ?? 0}, Charges: ${result.chargesCreated ?? 0}, Rebates: ${result.rebatesCreated ?? 0}`,
       });
       router.refresh();
     } catch {

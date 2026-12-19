@@ -29,6 +29,12 @@ export default async function StudentDashboardPage() {
           </div>
           <div className="flex items-center gap-3">
             <Link
+              href="/student/billing"
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Billing
+            </Link>
+            <Link
               href="/student/qr"
               className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700"
             >
