@@ -34,6 +34,106 @@ function formatShortDayMonth(dateIso: string): string {
   }).format(date);
 }
 
+const MEALS_PER_PAGE = 10;
+
+// Finds the next (dateIso, type) slot starting from todayDateIso that does not exist yet.
+function findNextAvailableMealSlot(
+  todayDateIso: string,
+  existingMeals: AdminMealSummary[]
+): {
+  dateIso: string;
+  type: "BREAKFAST" | "LUNCH" | "DINNER";
+  cutoffIst: string;
+  serveStartIst: string;
+  serveEndIst: string;
+  priceRupees: string;
+} {
+  const existingKeys = new Set(
+    existingMeals.map((meal) => `${meal.dateIso}:${meal.type}`)
+  );
+  const baseDate = new Date(`${todayDateIso}T00:00:00.000Z`);
+  const mealTypes: Array<"BREAKFAST" | "LUNCH" | "DINNER"> = [
+    "BREAKFAST",
+    "LUNCH",
+    "DINNER",
+  ];
+
+  for (let offset = 0; offset < 30; offset++) {
+    const candidate = new Date(baseDate.getTime() + offset * 86400000);
+    const dateIso = candidate.toISOString().slice(0, 10);
+
+    for (const mealType of mealTypes) {
+      if (!existingKeys.has(`${dateIso}:${mealType}`)) {
+        if (mealType === "BREAKFAST") {
+          const prevDay = new Date(candidate.getTime() - 86400000)
+            .toISOString()
+            .slice(0, 10);
+          return {
+            dateIso,
+            type: "BREAKFAST",
+            cutoffIst: `${prevDay}T22:00`,
+            serveStartIst: `${dateIso}T07:30`,
+            serveEndIst: `${dateIso}T09:30`,
+            priceRupees: "40",
+          };
+        }
+        if (mealType === "LUNCH") {
+          return {
+            dateIso,
+            type: "LUNCH",
+            cutoffIst: `${dateIso}T09:00`,
+            serveStartIst: `${dateIso}T12:30`,
+            serveEndIst: `${dateIso}T14:30`,
+            priceRupees: "70",
+          };
+        }
+        return {
+          dateIso,
+          type: "DINNER",
+          cutoffIst: `${dateIso}T15:00`,
+          serveStartIst: `${dateIso}T19:30`,
+          serveEndIst: `${dateIso}T21:30`,
+          priceRupees: "70",
+        };
+      }
+    }
+  }
+
+  return {
+    dateIso: "",
+    type: "LUNCH",
+    cutoffIst: "",
+    serveStartIst: "",
+    serveEndIst: "",
+    priceRupees: "70",
+  };
+}
+
+// Formats a YYYY-MM-DD date string as "Sun, 20 Dec" for day-group headers.
+function formatDayHeader(dateIso: string): string {
+  const date = new Date(`${dateIso}T00:00:00.000Z`);
+  return new Intl.DateTimeFormat("en-IN", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  }).format(date);
+}
+
+// Returns Tailwind badge classes for each meal state pill chip.
+function getMealStateBadgeClass(state: AdminMealSummary["state"]): string {
+  if (state === "OPEN") {
+    return "bg-emerald-100 text-emerald-800";
+  }
+  if (state === "LOCKED") {
+    return "bg-amber-100 text-amber-800";
+  }
+  if (state === "SERVING") {
+    return "bg-sky-100 text-sky-800";
+  }
+  return "bg-slate-100 text-slate-700";
+}
+
 // Formats a UTC ISO timestamp into YYYY-MM-DDTHH:mm in Asia/Kolkata for datetime-local inputs.
 function toIstDatetimeLocalValue(isoString: string): string {
   const istMs = new Date(isoString).getTime() + 330 * 60 * 1000;
@@ -71,19 +171,27 @@ export function AdminDashboardClient({
     text: string;
   } | null>(null);
 
-  // Create-meal form state (IST inputs) and card-local feedback.
-  const [date, setDate] = useState<string>(data.todayDateIso);
-  const [type, setType] = useState<"BREAKFAST" | "LUNCH" | "DINNER">("LUNCH");
-  const [cutoffIst, setCutoffIst] = useState<string>(
-    `${data.todayDateIso}T09:00`
+  const initialSlot = findNextAvailableMealSlot(
+    data.todayDateIso,
+    data.upcomingMeals
   );
+
+  // Create-meal form state (IST inputs) and card-local feedback.
+  const [date, setDate] = useState<string>(initialSlot.dateIso);
+  const [type, setType] = useState<"BREAKFAST" | "LUNCH" | "DINNER">(
+    initialSlot.type
+  );
+  const [cutoffIst, setCutoffIst] = useState<string>(initialSlot.cutoffIst);
   const [serveStartIst, setServeStartIst] = useState<string>(
-    `${data.todayDateIso}T12:30`
+    initialSlot.serveStartIst
   );
   const [serveEndIst, setServeEndIst] = useState<string>(
-    `${data.todayDateIso}T14:30`
+    initialSlot.serveEndIst
   );
-  const [priceRupees, setPriceRupees] = useState<string>("70");
+  const [priceRupees, setPriceRupees] = useState<string>(
+    initialSlot.priceRupees
+  );
+  const [plannedPortions, setPlannedPortions] = useState<string>("0");
   const [creatingMeal, setCreatingMeal] = useState<boolean>(false);
   const [createFeedback, setCreateFeedback] = useState<{
     kind: "success" | "error";
@@ -100,6 +208,7 @@ export function AdminDashboardClient({
   const [editServeStartIst, setEditServeStartIst] = useState<string>("");
   const [editServeEndIst, setEditServeEndIst] = useState<string>("");
   const [editPriceRupees, setEditPriceRupees] = useState<string>("");
+  const [editPlannedPortions, setEditPlannedPortions] = useState<string>("0");
   const [savingRow, setSavingRow] = useState<boolean>(false);
   const [rowEditError, setRowEditError] = useState<string | null>(null);
 
@@ -107,6 +216,9 @@ export function AdminDashboardClient({
   const [highlightedMealId, setHighlightedMealId] = useState<number | null>(
     null
   );
+  const [showAllUpcoming, setShowAllUpcoming] = useState<boolean>(false);
+  const [showPastMeals, setShowPastMeals] = useState<boolean>(false);
+  const [mealsPage, setMealsPage] = useState<number>(1);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -140,6 +252,7 @@ export function AdminDashboardClient({
     setServeStartIst("");
     setServeEndIst("");
     setPriceRupees("");
+    setPlannedPortions("0");
   }
 
   // Calls POST /api/admin/advance-states to manually run the meal state machine.
@@ -202,6 +315,16 @@ export function AdminDashboardClient({
       return;
     }
 
+    const parsedPlannedPortions = Number(plannedPortions);
+    if (!Number.isInteger(parsedPlannedPortions) || parsedPlannedPortions < 0) {
+      setCreateFeedback({
+        kind: "error",
+        text: "Planned portions must be a whole number (0 or more)",
+      });
+      setCreatingMeal(false);
+      return;
+    }
+
     try {
       const response = await fetch("/api/admin/meals", {
         method: "POST",
@@ -213,6 +336,7 @@ export function AdminDashboardClient({
           serveStartIst,
           serveEndIst,
           pricePaise,
+          plannedPortions: parsedPlannedPortions,
         }),
       });
 
@@ -257,6 +381,7 @@ export function AdminDashboardClient({
     setEditServeStartIst(toIstDatetimeLocalValue(meal.serveStartAtIso));
     setEditServeEndIst(toIstDatetimeLocalValue(meal.serveEndAtIso));
     setEditPriceRupees((meal.pricePaise / 100).toString());
+    setEditPlannedPortions(meal.plannedPortions.toString());
     setRowEditError(null);
   }
 
@@ -279,6 +404,13 @@ export function AdminDashboardClient({
       return;
     }
 
+    const parsedPlannedPortions = Number(editPlannedPortions);
+    if (!Number.isInteger(parsedPlannedPortions) || parsedPlannedPortions < 0) {
+      setRowEditError("Planned portions must be >= 0");
+      setSavingRow(false);
+      return;
+    }
+
     try {
       const response = await fetch(`/api/admin/meals/${mealId}`, {
         method: "PATCH",
@@ -290,6 +422,7 @@ export function AdminDashboardClient({
           serveStartIst: editServeStartIst,
           serveEndIst: editServeEndIst,
           pricePaise,
+          plannedPortions: parsedPlannedPortions,
         }),
       });
 
@@ -390,64 +523,140 @@ export function AdminDashboardClient({
 
       {/* Head-Count Forecast */}
       <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Head-Count Forecast (Upcoming Meals)
-          </h2>
-          <span
-            title={FORECAST_TOOLTIP}
-            className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-slate-300 text-xs font-semibold text-slate-600"
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Head-Count Forecast (Upcoming Meals)
+            </h2>
+            <span
+              title={FORECAST_TOOLTIP}
+              className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-slate-300 text-xs font-semibold text-slate-600"
+            >
+              ?
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAllUpcoming((prev) => !prev)}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            ?
-          </span>
+            {showAllUpcoming ? "Show next 3 days" : "Show all upcoming"}
+          </button>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
-                <th className="px-4 py-3 font-semibold">Date</th>
-                <th className="px-4 py-3 font-semibold">Meal</th>
-                <th className="px-4 py-3 font-semibold">State</th>
-                <th className="px-4 py-3 font-semibold">Opted In</th>
-                <th className="px-4 py-3 font-semibold">No-Show Rate</th>
-                <th
-                  className="px-4 py-3 font-semibold"
-                  title={FORECAST_TOOLTIP}
-                >
-                  Forecast (?)
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {data.upcomingMeals
-                .filter((meal) => meal.state !== "CLOSED")
-                .map((meal) => (
-                  <tr key={meal.id}>
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {meal.dateIso}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">{meal.type}</td>
-                    <td className="px-4 py-3 text-slate-700">{meal.state}</td>
-                    <td className="px-4 py-3 text-slate-900">
-                      {meal.optedInCount}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {meal.hasHistory
-                        ? `${(meal.noShowRate * 100).toFixed(1)}%`
-                        : "no history yet"}
-                    </td>
-                    <td
-                      className="px-4 py-3 font-semibold text-amber-700"
+        {(() => {
+          const nonClosedMeals = data.upcomingMeals.filter(
+            (meal) => meal.state !== "CLOSED"
+          );
+          const groupedByDate = new Map<string, AdminMealSummary[]>();
+          for (const meal of nonClosedMeals) {
+            const list = groupedByDate.get(meal.dateIso) ?? [];
+            list.push(meal);
+            groupedByDate.set(meal.dateIso, list);
+          }
+          const allDayGroups = Array.from(groupedByDate.entries());
+          const visibleDayGroups = showAllUpcoming
+            ? allDayGroups
+            : allDayGroups.slice(0, 3);
+
+          if (visibleDayGroups.length === 0) {
+            return (
+              <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+                No upcoming open, locked, or serving meals.
+              </p>
+            );
+          }
+
+          return (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                    <th className="px-4 py-3 font-semibold">Meal</th>
+                    <th className="px-4 py-3 font-semibold">State</th>
+                    <th className="px-4 py-3 font-semibold">Opted In</th>
+                    <th className="px-4 py-3 font-semibold">No-Show Rate</th>
+                    <th
+                      className="px-4 py-3 font-semibold"
                       title={FORECAST_TOOLTIP}
                     >
-                      {meal.forecastHeadcount}
-                    </td>
+                      Forecast (?)
+                    </th>
+                    <th className="px-4 py-3 font-semibold">Planned</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {visibleDayGroups.flatMap(([dateIso, dayMeals]) => [
+                    <tr key={`header-${dateIso}`} className="bg-slate-50/80">
+                      <td
+                        colSpan={6}
+                        className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600"
+                      >
+                        {formatDayHeader(dateIso)}
+                      </td>
+                    </tr>,
+                    ...dayMeals.map((meal) => {
+                      const rawForecast =
+                        meal.optedInCount * (1 - meal.noShowRate);
+                      const rowFormulaTooltip = `${meal.optedInCount} × (1 − ${(meal.noShowRate * 100).toFixed(1)}%) = ${rawForecast.toFixed(1)} → ${meal.forecastHeadcount}`;
+                      const isSurplusRisk =
+                        meal.plannedPortions > 0 &&
+                        meal.forecastHeadcount < meal.plannedPortions * 0.85;
+
+                      return (
+                        <tr
+                          key={meal.id}
+                          className={isSurplusRisk ? "bg-amber-50/70" : ""}
+                        >
+                          <td className="px-4 py-3 font-medium text-slate-900">
+                            {meal.type}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${getMealStateBadgeClass(meal.state)}`}
+                            >
+                              {meal.state}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-900">
+                            {meal.optedInCount}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {meal.hasHistory
+                              ? `${(meal.noShowRate * 100).toFixed(1)}%`
+                              : "no history yet"}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-amber-700">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>{meal.forecastHeadcount}</span>
+                              <span
+                                title={rowFormulaTooltip}
+                                className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold text-slate-600"
+                              >
+                                ?
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-800">
+                            <span className="inline-flex items-center gap-2">
+                              <span>{meal.plannedPortions}</span>
+                              {isSurplusRisk && (
+                                <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                                  surplus risk
+                                </span>
+                              )}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    }),
+                  ])}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Create / Edit Meals */}
@@ -549,6 +758,21 @@ export function AdminDashboardClient({
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-700">
+              Planned Portions
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={plannedPortions}
+              placeholder="0"
+              onChange={(e) => setPlannedPortions(e.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder:text-gray-400"
+            />
+          </div>
+
           <div className="space-y-3 md:col-span-3">
             <button
               type="submit"
@@ -572,145 +796,248 @@ export function AdminDashboardClient({
           </div>
         </form>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
-                <th className="px-4 py-3 font-semibold">Date</th>
-                <th className="px-4 py-3 font-semibold">Type</th>
-                <th className="px-4 py-3 font-semibold">Cutoff (IST)</th>
-                <th className="px-4 py-3 font-semibold">Serve Window (IST)</th>
-                <th className="px-4 py-3 font-semibold">Price</th>
-                <th className="px-4 py-3 font-semibold">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {data.upcomingMeals.map((meal) => {
-                const isEditing = editingRowId === meal.id;
-                const isHighlighted = highlightedMealId === meal.id;
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold text-slate-800">
+              {showPastMeals
+                ? "All Meals (Past & Upcoming)"
+                : "Upcoming Meals (Today Onwards)"}
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPastMeals((prev) => !prev);
+                setMealsPage(1);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {showPastMeals ? "Hide past meals" : "Show past meals"}
+            </button>
+          </div>
 
-                if (isEditing) {
-                  return (
-                    <tr key={meal.id} className="bg-amber-50/40 align-top">
-                      <td className="px-3 py-3">
-                        <input
-                          type="date"
-                          value={editDate}
-                          onChange={(e) => setEditDate(e.target.value)}
-                          className="w-36 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        />
-                      </td>
-                      <td className="px-3 py-3">
-                        <select
-                          value={editType}
-                          onChange={(e) =>
-                            setEditType(
-                              e.target.value as "BREAKFAST" | "LUNCH" | "DINNER"
-                            )
-                          }
-                          className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        >
-                          <option value="BREAKFAST">BREAKFAST</option>
-                          <option value="LUNCH">LUNCH</option>
-                          <option value="DINNER">DINNER</option>
-                        </select>
-                      </td>
-                      <td className="px-3 py-3">
-                        <input
-                          type="datetime-local"
-                          value={editCutoffIst}
-                          onChange={(e) => setEditCutoffIst(e.target.value)}
-                          className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        />
-                      </td>
-                      <td className="space-y-1 px-3 py-3">
-                        <input
-                          type="datetime-local"
-                          value={editServeStartIst}
-                          onChange={(e) => setEditServeStartIst(e.target.value)}
-                          className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        />
-                        <input
-                          type="datetime-local"
-                          value={editServeEndIst}
-                          onChange={(e) => setEditServeEndIst(e.target.value)}
-                          className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        />
-                      </td>
-                      <td className="px-3 py-3">
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={editPriceRupees}
-                          onChange={(e) => setEditPriceRupees(e.target.value)}
-                          className="w-20 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-                        />
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={savingRow}
-                            onClick={() => void handleSaveRow(meal.id)}
-                            className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                          >
-                            {savingRow ? "Saving…" : "Save"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingRow}
-                            onClick={cancelEditingRow}
-                            className="rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                          >
-                            Cancel
-                          </button>
-                          {rowEditError && (
-                            <span className="text-xs font-medium text-red-600">
-                              {rowEditError}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                }
+          {(() => {
+            const filteredMeals = showPastMeals
+              ? data.allMeals
+              : data.upcomingMeals;
+            const totalPages = Math.max(
+              1,
+              Math.ceil(filteredMeals.length / MEALS_PER_PAGE)
+            );
+            const currentPage = Math.min(mealsPage, totalPages);
+            const startIndex = (currentPage - 1) * MEALS_PER_PAGE;
+            const pagedMeals = filteredMeals.slice(
+              startIndex,
+              startIndex + MEALS_PER_PAGE
+            );
 
-                return (
-                  <tr
-                    key={meal.id}
-                    className={`transition-colors duration-500 ${
-                      isHighlighted ? "bg-emerald-50" : ""
-                    }`}
-                  >
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {meal.dateIso}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">{meal.type}</td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {formatIstDateTime(meal.cutoffAtIso)}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {formatIstDateTime(meal.serveStartAtIso)} –{" "}
-                      {formatIstDateTime(meal.serveEndAtIso)}
-                    </td>
-                    <td className="px-4 py-3 text-slate-900">
-                      ₹{(meal.pricePaise / 100).toFixed(0)}
-                    </td>
-                    <td className="px-4 py-3">
+            return (
+              <>
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                        <th className="px-4 py-3 font-semibold">Date</th>
+                        <th className="px-4 py-3 font-semibold">Type</th>
+                        <th className="px-4 py-3 font-semibold">Cutoff (IST)</th>
+                        <th className="px-4 py-3 font-semibold">
+                          Serve Window (IST)
+                        </th>
+                        <th className="px-4 py-3 font-semibold">Price</th>
+                        <th className="px-4 py-3 font-semibold">Planned</th>
+                        <th className="px-4 py-3 font-semibold">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {pagedMeals.map((meal) => {
+                        const isEditing = editingRowId === meal.id;
+                        const isHighlighted = highlightedMealId === meal.id;
+
+                        if (isEditing) {
+                          return (
+                            <tr
+                              key={meal.id}
+                              className="bg-amber-50/40 align-top"
+                            >
+                              <td className="px-3 py-3">
+                                <input
+                                  type="date"
+                                  value={editDate}
+                                  onChange={(e) => setEditDate(e.target.value)}
+                                  className="w-36 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                              </td>
+                              <td className="px-3 py-3">
+                                <select
+                                  value={editType}
+                                  onChange={(e) =>
+                                    setEditType(
+                                      e.target.value as
+                                        | "BREAKFAST"
+                                        | "LUNCH"
+                                        | "DINNER"
+                                    )
+                                  }
+                                  className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                >
+                                  <option value="BREAKFAST">BREAKFAST</option>
+                                  <option value="LUNCH">LUNCH</option>
+                                  <option value="DINNER">DINNER</option>
+                                </select>
+                              </td>
+                              <td className="px-3 py-3">
+                                <input
+                                  type="datetime-local"
+                                  value={editCutoffIst}
+                                  onChange={(e) =>
+                                    setEditCutoffIst(e.target.value)
+                                  }
+                                  className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                              </td>
+                              <td className="space-y-1 px-3 py-3">
+                                <input
+                                  type="datetime-local"
+                                  value={editServeStartIst}
+                                  onChange={(e) =>
+                                    setEditServeStartIst(e.target.value)
+                                  }
+                                  className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                                <input
+                                  type="datetime-local"
+                                  value={editServeEndIst}
+                                  onChange={(e) =>
+                                    setEditServeEndIst(e.target.value)
+                                  }
+                                  className="block rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                              </td>
+                              <td className="px-3 py-3">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="1"
+                                  value={editPriceRupees}
+                                  onChange={(e) =>
+                                    setEditPriceRupees(e.target.value)
+                                  }
+                                  className="w-20 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                              </td>
+                              <td className="px-3 py-3">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  value={editPlannedPortions}
+                                  onChange={(e) =>
+                                    setEditPlannedPortions(e.target.value)
+                                  }
+                                  className="w-20 rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                                />
+                              </td>
+                              <td className="px-3 py-3">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={savingRow}
+                                    onClick={() => void handleSaveRow(meal.id)}
+                                    className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                                  >
+                                    {savingRow ? "Saving…" : "Save"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingRow}
+                                    onClick={cancelEditingRow}
+                                    className="rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                  {rowEditError && (
+                                    <span className="text-xs font-medium text-red-600">
+                                      {rowEditError}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <tr
+                            key={meal.id}
+                            className={`transition-colors duration-500 ${
+                              isHighlighted ? "bg-emerald-50" : ""
+                            }`}
+                          >
+                            <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+                              {formatDayHeader(meal.dateIso)}
+                            </td>
+                            <td className="px-4 py-3 text-slate-700">
+                              {meal.type}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {formatIstDateTime(meal.cutoffAtIso)}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {formatIstDateTime(meal.serveStartAtIso)} –{" "}
+                              {formatIstDateTime(meal.serveEndAtIso)}
+                            </td>
+                            <td className="px-4 py-3 text-slate-900">
+                              ₹{(meal.pricePaise / 100).toFixed(0)}
+                            </td>
+                            <td className="px-4 py-3 text-slate-700">
+                              {meal.plannedPortions}
+                            </td>
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => startEditingRow(meal)}
+                                className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Edit
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>
+                      Page {currentPage} of {totalPages} ({filteredMeals.length}{" "}
+                      meals)
+                    </span>
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => startEditingRow(meal)}
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        disabled={currentPage <= 1}
+                        onClick={() => setMealsPage((p) => Math.max(1, p - 1))}
+                        className="rounded border border-slate-300 bg-white px-3 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
-                        Edit
+                        Previous
                       </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      <button
+                        type="button"
+                        disabled={currentPage >= totalPages}
+                        onClick={() =>
+                          setMealsPage((p) => Math.min(totalPages, p + 1))
+                        }
+                        className="rounded border border-slate-300 bg-white px-3 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       </section>
     </div>

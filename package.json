@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:race": "vitest run tests/doubleScan.test.ts",
     "demo:serve-now": "tsx prisma/demo-serve-now.ts",
+    "seed:history": "tsx prisma/seed-history.ts",
+    "demo:reset": "tsx prisma/demo-reset.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

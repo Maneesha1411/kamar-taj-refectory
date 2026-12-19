@@ -63,8 +63,9 @@ model Meal {
   cutoffAt     DateTime
   serveStartAt DateTime
   serveEndAt   DateTime
-  state        MealState @default(OPEN)
-  pricePaise   Int
+  state           MealState @default(OPEN)
+  pricePaise      Int
+  plannedPortions Int       @default(0)
 
   bookings      Booking[]
   ledgerEntries LedgerEntry[]

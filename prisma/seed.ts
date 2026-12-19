@@ -151,6 +151,7 @@ async function seedMeals(prisma: PrismaClient): Promise<void> {
           cutoffAt: meal.cutoffAt,
           serveStartAt: meal.serveStartAt,
           serveEndAt: meal.serveEndAt,
+          state: MealState.OPEN,
           pricePaise: meal.pricePaise,
         },
         create: {

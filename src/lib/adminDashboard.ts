@@ -18,6 +18,7 @@ export interface AdminMealSummary {
   serveStartAtIso: string;
   serveEndAtIso: string;
   pricePaise: number;
+  plannedPortions: number;
   optedInCount: number;
   redeemedCount: number;
   noShowRate: number;
@@ -29,6 +30,7 @@ export interface AdminDashboardData {
   todayDateIso: string;
   todaysMeals: AdminMealSummary[];
   upcomingMeals: AdminMealSummary[];
+  allMeals: AdminMealSummary[];
 }
 
 // Loads no-show statistics for a single MealType from its last 14 CLOSED meals.
@@ -83,9 +85,6 @@ export async function getAdminDashboardData(): Promise<AdminDashboardData> {
   };
 
   const meals = await prisma.meal.findMany({
-    where: {
-      date: { gte: todayDate },
-    },
     include: {
       bookings: {
         where: { status: BookingStatus.OPTED_IN },
@@ -120,6 +119,7 @@ export async function getAdminDashboardData(): Promise<AdminDashboardData> {
       serveStartAtIso: meal.serveStartAt.toISOString(),
       serveEndAtIso: meal.serveEndAt.toISOString(),
       pricePaise: meal.pricePaise,
+      plannedPortions: meal.plannedPortions,
       optedInCount,
       redeemedCount,
       noShowRate: stats.noShowRate,
@@ -131,6 +131,7 @@ export async function getAdminDashboardData(): Promise<AdminDashboardData> {
   return {
     todayDateIso,
     todaysMeals: summaries.filter((meal) => meal.dateIso === todayDateIso),
-    upcomingMeals: summaries,
+    upcomingMeals: summaries.filter((meal) => meal.dateIso >= todayDateIso),
+    allMeals: summaries,
   };
 }
