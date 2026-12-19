@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
 import { StudentMealGrid } from "@/components/StudentMealGrid";
@@ -26,7 +27,15 @@ export default async function StudentDashboardPage() {
               Signed in as {user.name} ({user.email})
             </p>
           </div>
-          <LogoutButton />
+          <div className="flex items-center gap-3">
+            <Link
+              href="/student/qr"
+              className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700"
+            >
+              My Meal QR
+            </Link>
+            <LogoutButton />
+          </div>
         </header>
 
         <StudentMealGrid initialMeals={meals} initialNowMs={initialNowMs} />
