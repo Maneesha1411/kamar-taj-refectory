@@ -41,3 +41,20 @@ Each meal booking can be redeemed at most once, even under concurrent scans. `Re
 | --- | ---: | ---: |
 | Before (naive `findFirst` + `create`) | 20 | 20 |
 | After (`UNIQUE` on `bookingId` + `INSERT IGNORE`) | 1 | 1 |
+
+## Testing the Staff QR Scanner on a Phone
+
+Browser camera access (`getUserMedia` used by `html5-qrcode` on `/staff/scan`) **only works on HTTPS or `localhost`**. Opening `http://<your-laptop-ip>:3000/staff/scan` on a phone over plain HTTP will fail to start the camera.
+
+To test on a phone, expose your local Next.js server over an HTTPS tunnel:
+
+- **Cloudflare Tunnel (`cloudflared`)**:
+  ```bash
+  cloudflared tunnel --url http://localhost:3000
+  ```
+- **ngrok**:
+  ```bash
+  ngrok http 3000
+  ```
+
+Open the generated `https://...` URL on your phone, log in as `staff1@kamartaj.edu` / `password123`, and navigate to `/staff/scan`.

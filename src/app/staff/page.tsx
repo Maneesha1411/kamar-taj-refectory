@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
 import { getCurrentUser } from "@/lib/auth";
@@ -20,7 +21,15 @@ export default async function StaffDashboardPage() {
             Signed in as {user.name} ({user.email})
           </p>
         </div>
-        <LogoutButton />
+        <div className="flex items-center gap-3">
+          <Link
+            href="/staff/scan"
+            className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700"
+          >
+            Open QR Scanner
+          </Link>
+          <LogoutButton />
+        </div>
       </div>
     </main>
   );

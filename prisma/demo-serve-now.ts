@@ -19,13 +19,15 @@ function createDemoPrismaClient(): PrismaClient {
   return new PrismaClient({ adapter });
 }
 
-// Moves today's DINNER meal to SERVING and opts in student1, student2, and student3 for demos.
+// Moves today's DINNER meal to SERVING and opts in student1 through student5 for demos.
+// When --reset is passed, also deletes existing Redemptions for that meal's bookings.
 async function main(): Promise<void> {
   if (process.env.NODE_ENV === "production") {
     console.error("Refusing to run demo:serve-now in production.");
     process.exit(1);
   }
 
+  const shouldReset = process.argv.includes("--reset");
   const prisma = createDemoPrismaClient();
   try {
     const nowMs = Date.now();
@@ -66,6 +68,8 @@ async function main(): Promise<void> {
       "student1@kamartaj.edu",
       "student2@kamartaj.edu",
       "student3@kamartaj.edu",
+      "student4@kamartaj.edu",
+      "student5@kamartaj.edu",
     ];
 
     const students = await prisma.user.findMany({
@@ -92,6 +96,18 @@ async function main(): Promise<void> {
       });
     }
 
+    let deletedRedemptions = 0;
+    if (shouldReset) {
+      const deleted = await prisma.redemption.deleteMany({
+        where: {
+          booking: {
+            mealId: meal.id,
+          },
+        },
+      });
+      deletedRedemptions = deleted.count;
+    }
+
     console.log(
       `Meal #${meal.id} (${meal.date.toISOString().slice(0, 10)} ${meal.type}) set to SERVING:`
     );
@@ -101,6 +117,9 @@ async function main(): Promise<void> {
     console.log(
       `Upserted OPTED_IN bookings for: ${students.map((s) => s.email).join(", ")}`
     );
+    if (shouldReset) {
+      console.log(`Reset (--reset): deleted ${deletedRedemptions} Redemption row(s).`);
+    }
   } finally {
     await prisma.$disconnect();
   }
