@@ -5,13 +5,24 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-// Creates a single PrismaClient configured with the MariaDB adapter so Next.js hot reloads do not open extra database pools.
+// Creates a single PrismaClient configured with the MariaDB adapter and a pool of
+// at least 20 connections so concurrent requests can execute in parallel.
 function createPrismaClient(): PrismaClient {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error("DATABASE_URL environment variable is not set");
   }
-  const adapter = new PrismaMariaDb(connectionString);
+
+  const parsedUrl = new URL(connectionString);
+  const adapter = new PrismaMariaDb({
+    host: parsedUrl.hostname,
+    port: parsedUrl.port ? Number(parsedUrl.port) : 3306,
+    user: decodeURIComponent(parsedUrl.username),
+    password: decodeURIComponent(parsedUrl.password),
+    database: parsedUrl.pathname.replace(/^\//, ""),
+    connectionLimit: 20,
+  });
+
   return new PrismaClient({ adapter });
 }
 
