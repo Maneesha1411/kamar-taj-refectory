@@ -1,26 +1,35 @@
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
+import { StudentMealGrid } from "@/components/StudentMealGrid";
 import { getCurrentUser } from "@/lib/auth";
+import { getStudentMealsForNext7Days } from "@/lib/bookings";
 
-// Renders the placeholder student dashboard page after verifying the signed-in user.
+// Renders the student meal-booking dashboard for the next 7 IST days.
 export default async function StudentDashboardPage() {
   const user = await getCurrentUser();
   if (!user || user.role !== "STUDENT") {
     redirect("/login");
   }
 
+  const meals = await getStudentMealsForNext7Days(user.id);
+  const initialNowMs = Date.now();
+
   return (
-    <main className="min-h-screen bg-slate-50 p-8">
-      <div className="mx-auto flex max-w-4xl items-center justify-between rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">
-            Student Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Signed in as {user.name} ({user.email})
-          </p>
-        </div>
-        <LogoutButton />
+    <main className="min-h-screen bg-slate-50 px-4 py-8">
+      <div className="mx-auto max-w-5xl space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900">
+              Meal Bookings — Next 7 Days
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Signed in as {user.name} ({user.email})
+            </p>
+          </div>
+          <LogoutButton />
+        </header>
+
+        <StudentMealGrid initialMeals={meals} initialNowMs={initialNowMs} />
       </div>
     </main>
   );
