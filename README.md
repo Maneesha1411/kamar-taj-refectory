@@ -102,3 +102,8 @@ Benchmarked on a **developer laptop, Windows, local Docker MySQL** against a pro
   $env:BENCHMARK_CONCURRENCY="5"; npm run benchmark
   $env:BENCHMARK_CONCURRENCY="50"; npm run benchmark
   ```
+
+## Live Admin Dashboard (Server-Sent Events)
+
+- `/admin` subscribes to `GET /api/admin/live` (`EventSource`) for real-time scan check-in toasts and meal-state updates without refreshing.
+- **Trade-off**: `src/lib/liveEvents.ts` uses an in-process Node.js `EventEmitter`, which works for a single server instance; running multiple app servers behind a load balancer would require Redis pub/sub.

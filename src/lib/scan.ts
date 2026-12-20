@@ -3,6 +3,7 @@ import {
   DietaryPreference,
   MealState,
 } from "@/generated/prisma/client";
+import { publishAdminLiveEvent } from "@/lib/liveEvents";
 import { prisma } from "@/lib/prisma";
 import { verifyToken } from "@/lib/qr";
 
@@ -91,6 +92,7 @@ async function redeemTokenAtTime(
       meal: {
         select: {
           state: true,
+          type: true,
         },
       },
     },
@@ -135,6 +137,13 @@ async function redeemTokenAtTime(
   const redemption = await prisma.redemption.findUnique({
     where: { bookingId: booking.id },
     select: { id: true, scannedAt: true },
+  });
+
+  publishAdminLiveEvent({
+    type: "scan",
+    mealId: booking.mealId,
+    mealType: booking.meal.type,
+    studentName: booking.user.name,
   });
 
   return {

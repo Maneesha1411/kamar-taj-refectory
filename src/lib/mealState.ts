@@ -1,3 +1,4 @@
+import { publishAdminLiveEvent } from "@/lib/liveEvents";
 import { prisma } from "@/lib/prisma";
 
 export interface AdvanceMealStatesResult {
@@ -14,7 +15,7 @@ export interface AdvanceMealStatesResult {
 // bookings inside the same transaction using INSERT IGNORE + UNIQUE (userId, mealId, type).
 // Students with no Booking row for the meal receive neither a charge nor a rebate.
 export async function advanceMealStates(): Promise<AdvanceMealStatesResult> {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Lock OPEN meals ready to transition so concurrent runs cannot double-process them.
     const mealsToLock = await tx.$queryRaw<Array<{ id: number }>>`
       SELECT \`id\`
@@ -78,4 +79,19 @@ export async function advanceMealStates(): Promise<AdvanceMealStatesResult> {
       rebatesCreated,
     };
   });
+
+  if (
+    result.lockedCount > 0 ||
+    result.servingCount > 0 ||
+    result.closedCount > 0
+  ) {
+    publishAdminLiveEvent({
+      type: "mealState",
+      lockedCount: result.lockedCount,
+      servingCount: result.servingCount,
+      closedCount: result.closedCount,
+    });
+  }
+
+  return result;
 }

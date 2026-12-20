@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import type { AdminDashboardData, AdminMealSummary } from "@/lib/adminDashboard";
+import type { AdminLiveEvent } from "@/lib/liveEvents";
 
 interface AdminDashboardClientProps {
   data: AdminDashboardData;
@@ -11,6 +12,11 @@ interface AdminDashboardClientProps {
 
 const FORECAST_TOOLTIP =
   "Forecast = optedIn * (1 - noShowRate), where noShowRate is the average of (optedIn - redeemed) / optedIn over the last 14 CLOSED meals of the same type.";
+
+// Formats MealType enum values like DINNER as "Dinner" for live check-in toasts.
+function formatMealTypeTitle(mealType: string): string {
+  return mealType.charAt(0) + mealType.slice(1).toLowerCase();
+}
 
 // Formats a UTC ISO timestamp as a readable IST date/time string.
 function formatIstDateTime(isoString: string): string {
@@ -163,6 +169,12 @@ export function AdminDashboardClient({
 }: AdminDashboardClientProps) {
   const router = useRouter();
   const [nowMs, setNowMs] = useState<number>(initialNowMs);
+  const [todaysMeals, setTodaysMeals] = useState<AdminMealSummary[]>(
+    data.todaysMeals
+  );
+  const [liveConnected, setLiveConnected] = useState<boolean>(false);
+  const [liveToast, setLiveToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Advance-states button feedback (kept at the top near the button).
   const [advancing, setAdvancing] = useState<boolean>(false);
@@ -222,6 +234,10 @@ export function AdminDashboardClient({
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    setTodaysMeals(data.todaysMeals);
+  }, [data.todaysMeals]);
+
+  useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
@@ -230,8 +246,83 @@ export function AdminDashboardClient({
       if (highlightTimerRef.current) {
         clearTimeout(highlightTimerRef.current);
       }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
     };
   }, []);
+
+  // Subscribes to /api/admin/live via EventSource and auto-reconnects if closed.
+  useEffect(() => {
+    let eventSource: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    // Connects to the SSE stream and attaches open, message, and error handlers.
+    function connect(): void {
+      if (disposed) {
+        return;
+      }
+
+      const source = new EventSource("/api/admin/live");
+      eventSource = source;
+
+      source.onopen = () => {
+        setLiveConnected(true);
+      };
+
+      source.onmessage = (messageEvent) => {
+        try {
+          const event = JSON.parse(messageEvent.data) as AdminLiveEvent;
+          if (event.type === "scan") {
+            setTodaysMeals((previous) =>
+              previous.map((meal) =>
+                meal.id === event.mealId
+                  ? { ...meal, redeemedCount: meal.redeemedCount + 1 }
+                  : meal
+              )
+            );
+            setLiveToast(
+              `${event.studentName} checked in – ${formatMealTypeTitle(event.mealType)}`
+            );
+            if (toastTimerRef.current) {
+              clearTimeout(toastTimerRef.current);
+            }
+            toastTimerRef.current = setTimeout(() => {
+              setLiveToast(null);
+            }, 4000);
+            return;
+          }
+
+          if (event.type === "mealState") {
+            router.refresh();
+          }
+        } catch {
+          // Ignore malformed SSE payloads.
+        }
+      };
+
+      source.onerror = () => {
+        setLiveConnected(false);
+        if (source.readyState === EventSource.CLOSED && !disposed) {
+          source.close();
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      };
+    }
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+      if (eventSource) {
+        eventSource.close();
+      }
+    };
+  }, [router]);
 
   // Highlights a table row for 3 seconds after a create or edit succeeds.
   function flashRowHighlight(mealId: number): void {
@@ -447,9 +538,25 @@ export function AdminDashboardClient({
       {/* Today's Meals */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Today&apos;s Meals ({data.todayDateIso})
-          </h2>
+          <div className="flex items-center gap-3">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Today&apos;s Meals ({data.todayDateIso})
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                liveConnected
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-slate-200 bg-slate-100 text-slate-500"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  liveConnected ? "bg-emerald-500" : "bg-slate-400"
+                }`}
+              />
+              {liveConnected ? "Live" : "Reconnecting"}
+            </span>
+          </div>
           <button
             type="button"
             onClick={handleAdvanceStates}
@@ -472,13 +579,13 @@ export function AdminDashboardClient({
           </div>
         )}
 
-        {data.todaysMeals.length === 0 ? (
+        {todaysMeals.length === 0 ? (
           <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
             No meals scheduled for today.
           </p>
         ) : (
           <div className="grid gap-4 md:grid-cols-3">
-            {data.todaysMeals.map((meal) => {
+            {todaysMeals.map((meal) => {
               const remainingMs = new Date(meal.cutoffAtIso).getTime() - nowMs;
               return (
                 <div
@@ -1040,6 +1147,16 @@ export function AdminDashboardClient({
           })()}
         </div>
       </section>
+
+      {liveToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 rounded-lg border border-emerald-200 bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg"
+        >
+          {liveToast}
+        </div>
+      )}
     </div>
   );
 }
