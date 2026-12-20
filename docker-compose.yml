@@ -32,6 +32,9 @@ services:
         condition: service_healthy
     ports:
       - "3000:3000"
+    env_file:
+      - path: .env.docker
+        required: false
     environment:
       DATABASE_URL: "mysql://refectory:refectory_password@mysql:3306/kamar_taj_refectory"
       JWT_SECRET: "${JWT_SECRET:-replace-with-a-long-random-jwt-secret}"

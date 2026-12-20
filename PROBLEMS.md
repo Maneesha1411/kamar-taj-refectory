@@ -14,7 +14,7 @@ The three most important problems were **#6** (the concurrent double-scan race c
 ### 2. Prisma `migrate dev` failed with `P3014`
 - **Symptom:** `npx prisma migrate dev` errored with `P3014` because the shadow database could not be created.
 - **Cause:** The non-root MySQL user (`refectory`) lacked privileges to create temporary shadow databases.
-- **Fix:** Added a `GRANT` init script (`docker/mysql-init/01-grant.sql`) and used `migrate diff` + `migrate deploy` when running without shadow DB privileges.
+- **Fix:** Granted the app user privileges with a manual `docker exec ... GRANT ALL PRIVILEGES` command, then added `docker/mysql-init/01-grant.sql` so new setups get the same grant.
 - **Lesson:** Prisma's shadow database needs `CREATE`/`DROP` privileges for the migration user in development.
 
 ### 3. Broken `docker-compose.yml` indentation and missing `volumes` section
@@ -59,11 +59,11 @@ The three most important problems were **#6** (the concurrent double-scan race c
 - **Fix:** Added synchronous `useRef` locks (`isBusyRef` and `lastScannedRef` with a 10-second cooldown) and paused/resumed the scanner during the 2.5-second overlay.
 - **Lesson:** Use `useRef` instead of React state for high-frequency camera frame locks.
 
-### 10. Phone couldn't reach the dev server or open the camera
-- **Symptom:** Opening the laptop's LAN IP on a phone timed out, and browsers block `getUserMedia` over plain HTTP.
-- **Cause:** Windows Firewall blocked inbound traffic on a Public network profile, and camera access requires HTTPS or `localhost`.
-- **Fix:** Exposed `localhost:3000` over an HTTPS Cloudflare tunnel (`cloudflared tunnel --url http://localhost:3000`).
-- **Lesson:** Mobile camera testing requires an HTTPS tunnel rather than plain LAN HTTP.
+### 10. Phone couldn't reach the dev server
+- **Symptom:** Opening the laptop's LAN address (http://192.168.1.115:3000) on my phone timed out.
+- **Cause:** Windows Firewall was blocking inbound connections to port 3000 because the Wi-Fi was set to a Public network profile. Also, browsers only allow the camera on HTTPS or localhost, so a phone can't be the scanner over plain http.
+- **Fix:** Set the Wi-Fi network profile to Private and allowed inbound TCP port 3000 in Windows Firewall. For testing, the phone showed the student QR (over the LAN) and the laptop webcam ran the staff scanner on localhost, where the camera is allowed.
+- **Lesson:** Check the firewall and network profile when other devices can't reach a dev server, and remember that camera access needs HTTPS or localhost.
 
 ### 11. Form text invisible in Windows dark mode
 - **Symptom:** Typed text in `/login`, `/register`, and `/admin` inputs appeared white on a white background.
@@ -97,6 +97,6 @@ The three most important problems were **#6** (the concurrent double-scan race c
 
 ### 16. App couldn't connect after MySQL container restart
 - **Symptom:** After restarting MySQL, the MariaDB adapter failed with `pool failed to retrieve a connection (active=0)` until `npx prisma migrate status` ran first.
-- **Cause:** MySQL 8's `caching_sha2_password` requires SSL or public key retrieval when the server's RSA cache is cold.
+- **Cause:** After a restart, MySQL's `caching_sha2_password` authentication cache is empty, so the first login needs a full handshake, which requires SSL or RSA public-key retrieval.
 - **Fix:** Passed `allowPublicKeyRetrieval: true` (configurable via `DB_ALLOW_PUBLIC_KEY_RETRIEVAL`, recommending SSL in production) and logged the first underlying connection error once in `src/lib/prisma.ts`.
 - **Lesson:** Configure `allowPublicKeyRetrieval` for local/dev MySQL 8 with `mariadb` and use SSL in production.

@@ -145,7 +145,7 @@ Benchmarked on a **developer laptop, Windows, local Docker MySQL** against a pro
 
 - **Server down during a meal cutoff:** `advanceMealStates()` compares `cutoffAt`, `serveStartAt`, and `serveEndAt` against `UTC_TIMESTAMP()` using idempotent conditional updates, so missed `node-cron` ticks catch up automatically on the next run without duplicating ledger entries.
 - **Scanner loses Wi-Fi mid-service:** `/staff/scan` is cached by `public/sw.js` (active in production builds after the first online visit). Offline scans are stored in IndexedDB with `scannedAtMs` and shown as amber **"Queued – will verify when online"**, then auto-synced via `POST /api/scan/sync` (accepting timestamps from the last 2 hours and rejecting future timestamps).
-- **MySQL container restarts (`caching_sha2_password`):** When MySQL's RSA cache is cold after a restart, `src/lib/prisma.ts` enables `allowPublicKeyRetrieval: true` (configurable via `DB_ALLOW_PUBLIC_KEY_RETRIEVAL`, with SSL recommended in production) and logs the first connection error once.
+- **MySQL container restarts (`caching_sha2_password`):** After a restart, MySQL's `caching_sha2_password` authentication cache is empty, so the first login needs a full handshake, which requires SSL or RSA public-key retrieval. `src/lib/prisma.ts` enables `allowPublicKeyRetrieval: true` (configurable via `DB_ALLOW_PUBLIC_KEY_RETRIEVAL`, with SSL recommended in production) and logs the first connection error once.
 - **Camera decodes duplicate QR frames:** `StaffScannerClient` uses synchronous `useRef` locks (`isBusyRef` and a 10-second `lastScannedRef` cooldown) and pauses `html5-qrcode` during the 2.5-second overlay so repeated frames never trigger a second `/api/scan`.
 - **Phone testing over HTTPS:** Camera `getUserMedia` requires HTTPS or `localhost`. For mobile testing against a local server, use `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000`.
 
@@ -154,8 +154,9 @@ Benchmarked on a **developer laptop, Windows, local Docker MySQL** against a pro
 ## 11. Quick Start
 
 ### Option A: One-command Docker
-```bash
-cp .env.docker.example .env   # optional: customize secrets
+```powershell
+# Optional: customize secrets without overwriting your local dev .env
+Copy-Item .env.docker.example .env.docker   # or: cp .env.docker.example .env.docker
 docker compose up --build
 ```
 This starts MySQL 8 (`kamar-taj-mysql`) and the Next.js app (`kamar-taj-app`), waits for MySQL to be healthy, runs `npx prisma migrate deploy`, seeds the database if empty, and serves the app at [http://localhost:3000](http://localhost:3000).
@@ -210,4 +211,4 @@ See [PROBLEMS.md](PROBLEMS.md) for a log of 16 real issues encountered and resol
 - **Database:** MySQL 8, Prisma 7 (`prisma`, `@prisma/client`), MariaDB driver adapter (`@prisma/adapter-mariadb`, `mariadb`), `dotenv`
 - **Auth & Validation:** `bcryptjs`, `jsonwebtoken`, `zod`
 - **QR, Scheduling, Charts & Testing:** `qrcode`, `html5-qrcode`, Node.js built-in `crypto`, `node-cron`, `recharts`, `vitest`, `tsx`
-- **AI Assistance:** Built with Google Antigravity IDE using `<model>`, with Claude used for planning and review.
+- **AI Assistance:** Built with Google Antigravity IDE using Gemini Hydrogen, with Claude used for planning and review.
