@@ -1,0 +1,11 @@
+node_modules
+.next
+.git
+.env
+.env.*
+!.env.example
+!.env.docker.example
+src/generated
+docs
+npm-debug.log*
+tsconfig.tsbuildinfo

@@ -15,6 +15,29 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
       - ./docker/mysql-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kamar-taj-app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: "mysql://refectory:refectory_password@mysql:3306/kamar_taj_refectory"
+      JWT_SECRET: "${JWT_SECRET:-replace-with-a-long-random-jwt-secret}"
+      QR_HMAC_SECRET: "${QR_HMAC_SECRET:-replace-with-a-long-random-qr-hmac-secret}"
+      MONTHLY_FEE_PAISE: "${MONTHLY_FEE_PAISE:-450000}"
+      SCAN_RATE_LIMIT_PER_MINUTE: "${SCAN_RATE_LIMIT_PER_MINUTE:-60}"
 
 volumes:
   mysql_data:

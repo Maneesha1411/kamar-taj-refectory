@@ -1,6 +1,21 @@
 # Kamar-Taj Refectory
 
-## How to Run Locally
+## Quick start (Docker)
+
+Run the entire stack (MySQL 8 + Next.js app + automatic migrations & initial seed) with one command:
+
+```bash
+cp .env.docker.example .env   # optional: customize secrets before starting
+docker compose up --build
+```
+
+Then open [http://localhost:3000/login](http://localhost:3000/login) and sign in with any demo account (password for all accounts: `password123`):
+
+- **Admin**: `admin@kamartaj.edu` → `/admin`
+- **Staff**: `staff1@kamartaj.edu`, `staff2@kamartaj.edu` → `/staff`
+- **Students**: `student1@kamartaj.edu` … `student10@kamartaj.edu` → `/student`
+
+## How to Run Locally (Development)
 
 1. Copy `.env.example` to `.env` and fill in your secrets:
    ```bash
