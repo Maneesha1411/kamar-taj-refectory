@@ -6,6 +6,8 @@ import {
 import { prisma } from "@/lib/prisma";
 import { verifyToken } from "@/lib/qr";
 
+const OFFLINE_SYNC_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 2 hours
+
 export type ScanOutcome =
   | {
       ok: true;
@@ -24,25 +26,43 @@ export type ScanOutcome =
       processingMs: number;
     };
 
-// Verifies a student's QR token and atomically records a single meal redemption.
-//
-// Why check-then-insert fails under concurrency:
-//   If two staff scanners call findFirst() at the same time before either has inserted,
-//   both see "no redemption yet" and both proceed to INSERT, creating duplicate redemptions.
-//
-// Why a UNIQUE constraint on Redemption.bookingId + INSERT IGNORE fixes it:
-//   MySQL enforces the unique index atomically inside the storage engine. When 20
-//   concurrent requests run INSERT IGNORE for the same bookingId, the database
-//   guarantees that exactly one insert wins (affectedRows = 1) and all others are
-//   ignored without error (affectedRows = 0 -> "ALREADY USED").
-export async function scanMealToken(
+export interface OfflineScanItem {
+  token: string;
+  scannedAtMs: number;
+}
+
+export interface OfflineSyncItemResult {
+  token: string;
+  scannedAtMs: number;
+  ok: boolean;
+  status: "OK" | "ALREADY USED" | "INVALID" | "NOT_ELIGIBLE";
+  reason?: string;
+  studentName?: string;
+  dietaryPreference?: DietaryPreference;
+}
+
+export interface OfflineSyncResponse {
+  results: OfflineSyncItemResult[];
+  summary: {
+    total: number;
+    ok: number;
+    alreadyUsed: number;
+    rejected: number;
+  };
+}
+
+// Verifies a QR token against verifyAtMs and atomically inserts a single Redemption
+// using the UNIQUE constraint on Redemption.bookingId + INSERT IGNORE.
+async function redeemTokenAtTime(
   token: string,
-  staffUserId: number
+  staffUserId: number,
+  verifyAtMs: number,
+  recordedScannedAt: Date
 ): Promise<ScanOutcome> {
   const startedAtMs = Date.now();
 
-  // 1. Verify the rotating HMAC-SHA256 QR token.
-  const tokenResult = verifyToken(token);
+  // 1. Verify the rotating HMAC-SHA256 QR token against the scan timestamp's window.
+  const tokenResult = verifyToken(token, verifyAtMs);
   if (!tokenResult.ok || !tokenResult.userId || !tokenResult.mealId) {
     return {
       ok: false,
@@ -99,7 +119,7 @@ export async function scanMealToken(
   // 3. Atomically attempt to insert the single allowed Redemption row for this booking.
   const affectedRows = await prisma.$executeRaw`
     INSERT IGNORE INTO \`Redemption\` (\`bookingId\`, \`scannedById\`, \`scannedAt\`)
-    VALUES (${booking.id}, ${staffUserId}, UTC_TIMESTAMP(3))
+    VALUES (${booking.id}, ${staffUserId}, ${recordedScannedAt})
   `;
 
   if (affectedRows === 0) {
@@ -123,7 +143,102 @@ export async function scanMealToken(
     studentName: booking.user.name,
     dietaryPreference: booking.user.dietaryPreference,
     redemptionId: redemption?.id ?? 0,
-    scannedAtIso: (redemption?.scannedAt ?? new Date()).toISOString(),
+    scannedAtIso: (redemption?.scannedAt ?? recordedScannedAt).toISOString(),
     processingMs: Date.now() - startedAtMs,
+  };
+}
+
+// Verifies and redeems a live QR scan using the current server clock.
+export async function scanMealToken(
+  token: string,
+  staffUserId: number
+): Promise<ScanOutcome> {
+  const now = new Date();
+  return redeemTokenAtTime(token, staffUserId, now.getTime(), now);
+}
+
+// Verifies and redeems a batch of offline-queued scans against each item's scan timestamp,
+// rejecting timestamps in the future or older than 2 hours.
+export async function syncOfflineScans(
+  items: OfflineScanItem[],
+  staffUserId: number,
+  nowMs: number = Date.now()
+): Promise<OfflineSyncResponse> {
+  const results: OfflineSyncItemResult[] = [];
+  let okCount = 0;
+  let alreadyUsedCount = 0;
+  let rejectedCount = 0;
+
+  for (const item of items) {
+    if (item.scannedAtMs > nowMs) {
+      rejectedCount += 1;
+      results.push({
+        token: item.token,
+        scannedAtMs: item.scannedAtMs,
+        ok: false,
+        status: "INVALID",
+        reason: "Scan timestamp is in the future",
+      });
+      continue;
+    }
+
+    if (item.scannedAtMs < nowMs - OFFLINE_SYNC_MAX_AGE_MS) {
+      rejectedCount += 1;
+      results.push({
+        token: item.token,
+        scannedAtMs: item.scannedAtMs,
+        ok: false,
+        status: "INVALID",
+        reason: "Scan timestamp is older than 2 hours",
+      });
+      continue;
+    }
+
+    const outcome = await redeemTokenAtTime(
+      item.token,
+      staffUserId,
+      item.scannedAtMs,
+      new Date(item.scannedAtMs)
+    );
+
+    if (outcome.ok) {
+      okCount += 1;
+      results.push({
+        token: item.token,
+        scannedAtMs: item.scannedAtMs,
+        ok: true,
+        status: "OK",
+        studentName: outcome.studentName,
+        dietaryPreference: outcome.dietaryPreference,
+      });
+    } else if (outcome.status === "ALREADY USED") {
+      alreadyUsedCount += 1;
+      results.push({
+        token: item.token,
+        scannedAtMs: item.scannedAtMs,
+        ok: false,
+        status: "ALREADY USED",
+        reason: outcome.reason,
+      });
+    } else {
+      rejectedCount += 1;
+      results.push({
+        token: item.token,
+        scannedAtMs: item.scannedAtMs,
+        ok: false,
+        status: outcome.status,
+        reason: outcome.reason,
+      });
+    }
+  }
+
+  return {
+    results,
+    summary: {
+      total: items.length,
+      ok: okCount,
+      alreadyUsed: alreadyUsedCount,
+      rejected: rejectedCount,
+    },
   };
 }

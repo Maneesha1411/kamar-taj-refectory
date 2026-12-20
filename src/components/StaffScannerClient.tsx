@@ -2,6 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  enqueueOfflineScan,
+  getQueuedScanCount,
+  getQueuedScans,
+  removeQueuedScans,
+} from "@/lib/offlineScanQueue";
 
 interface StaffScannerClientProps {
   initialTodayScanCount: number;
@@ -13,6 +19,10 @@ type OverlayState =
       studentName: string;
       dietaryPreference: string;
       roundTripMs: number;
+    }
+  | {
+      kind: "QUEUED";
+      message: string;
     }
   | {
       kind: "ERROR";
@@ -40,7 +50,24 @@ function formatErrorHeadline(status?: string, reason?: string): string {
   return "INVALID";
 }
 
-// Mobile-first continuous QR scanner for dining-hall staff using the rear camera.
+// Formats a sync summary string like "Synced 3: 2 OK, 1 already used".
+function formatSyncSummary(summary: {
+  total: number;
+  ok: number;
+  alreadyUsed: number;
+  rejected: number;
+}): string {
+  const parts: string[] = [`${summary.ok} OK`];
+  if (summary.alreadyUsed > 0) {
+    parts.push(`${summary.alreadyUsed} already used`);
+  }
+  if (summary.rejected > 0) {
+    parts.push(`${summary.rejected} rejected`);
+  }
+  return `Synced ${summary.total}: ${parts.join(", ")}`;
+}
+
+// Mobile-first continuous QR scanner for dining-hall staff with offline IndexedDB queueing.
 export function StaffScannerClient({
   initialTodayScanCount,
 }: StaffScannerClientProps) {
@@ -51,11 +78,15 @@ export function StaffScannerClient({
   const [lastRoundTripMs, setLastRoundTripMs] = useState<number | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [queuedCount, setQueuedCount] = useState<number>(0);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
   // Refs are used instead of React state because state updates are asynchronous:
   // two camera frames arriving milliseconds apart would both pass a state-based
   // check before React re-renders, causing duplicate /api/scan requests.
   const isBusyRef = useRef<boolean>(false);
+  const syncingRef = useRef<boolean>(false);
   const lastScannedRef = useRef<{ text: string; atMs: number } | null>(null);
   const scannerRef = useRef<import("html5-qrcode").Html5Qrcode | null>(null);
   const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -82,7 +113,77 @@ export function StaffScannerClient({
     }, OVERLAY_DURATION_MS);
   }, []);
 
-  // Sends a scanned QR token to POST /api/scan while holding the busy ref lock.
+  // Flushes any offline-queued scans to POST /api/scan/sync when the device is online.
+  const syncQueuedScans = useCallback(async () => {
+    if (syncingRef.current || !navigator.onLine) {
+      return;
+    }
+    syncingRef.current = true;
+
+    try {
+      const queued = await getQueuedScans();
+      if (queued.length === 0) {
+        setQueuedCount(0);
+        return;
+      }
+
+      const response = await fetch("/api/scan/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: queued.map((item) => ({
+            token: item.token,
+            scannedAtMs: item.scannedAtMs,
+          })),
+        }),
+      });
+
+      if (!response.ok) {
+        return;
+      }
+
+      const data = (await response.json()) as {
+        summary: {
+          total: number;
+          ok: number;
+          alreadyUsed: number;
+          rejected: number;
+        };
+      };
+
+      const idsToDelete = queued
+        .map((item) => item.id)
+        .filter((id): id is number => typeof id === "number");
+      await removeQueuedScans(idsToDelete);
+
+      const remainingCount = await getQueuedScanCount();
+      setQueuedCount(remainingCount);
+      if (data.summary.ok > 0) {
+        setTodayScanCount((count) => count + data.summary.ok);
+      }
+      setSyncBanner(formatSyncSummary(data.summary));
+    } catch {
+      // Keep items in IndexedDB if the network drops again during sync.
+    } finally {
+      syncingRef.current = false;
+    }
+  }, []);
+
+  // Queues a scan locally in IndexedDB and displays the amber offline overlay.
+  const queueScanOffline = useCallback(
+    async (decodedText: string, scannedAtMs: number) => {
+      await enqueueOfflineScan(decodedText, scannedAtMs);
+      const count = await getQueuedScanCount();
+      setQueuedCount(count);
+      showOverlayAndResume({
+        kind: "QUEUED",
+        message: "Queued – will verify when online",
+      });
+    },
+    [showOverlayAndResume]
+  );
+
+  // Sends a scanned QR token to POST /api/scan, or queues it in IndexedDB when offline.
   const handleQrToken = useCallback(
     async (decodedText: string) => {
       // Ignore all frames while a request is in flight or the result overlay is visible.
@@ -112,6 +213,11 @@ export function StaffScannerClient({
         } catch {
           // Ignore if pause is not supported in the current scanner state.
         }
+      }
+
+      if (!navigator.onLine) {
+        await queueScanOffline(decodedText, nowMs);
+        return;
       }
 
       const startedAtMs = performance.now();
@@ -152,18 +258,47 @@ export function StaffScannerClient({
           roundTripMs,
         });
       } catch {
-        const roundTripMs = Math.round(performance.now() - startedAtMs);
-        setLastRoundTripMs(roundTripMs);
-        showOverlayAndResume({
-          kind: "ERROR",
-          headline: "INVALID",
-          reason: "Network error while verifying QR code",
-          roundTripMs,
-        });
+        setIsOnline(false);
+        await queueScanOffline(decodedText, nowMs);
       }
     },
-    [showOverlayAndResume]
+    [queueScanOffline, showOverlayAndResume]
   );
+
+  // Registers the service worker, tracks online/offline status, and syncs queued scans.
+  useEffect(() => {
+    setIsOnline(navigator.onLine);
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // Ignore service worker registration errors in unsupported contexts.
+      });
+    }
+
+    void getQueuedScanCount().then((count) => {
+      setQueuedCount(count);
+      if (count > 0 && navigator.onLine) {
+        void syncQueuedScans();
+      }
+    });
+
+    function handleOnline(): void {
+      setIsOnline(true);
+      void syncQueuedScans();
+    }
+
+    function handleOffline(): void {
+      setIsOnline(false);
+    }
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [syncQueuedScans]);
 
   useEffect(() => {
     let isMounted = true;
@@ -228,20 +363,35 @@ export function StaffScannerClient({
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-6 text-white">
       <div className="mx-auto max-w-md space-y-4">
-        <header className="flex items-center justify-between">
+        <header className="flex items-center justify-between gap-2">
           <div>
             <h1 className="text-lg font-semibold">Dining Hall Scanner</h1>
             <p className="text-xs text-slate-400">
-              Point rear camera at student&apos;s QR pass
+              {isOnline
+                ? "Online • Ready to verify"
+                : "Offline • Scans will queue locally"}
             </p>
           </div>
-          <Link
-            href="/staff"
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-          >
-            Dashboard
-          </Link>
+          <div className="flex items-center gap-2">
+            {queuedCount > 0 && (
+              <span className="rounded-full bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300">
+                Queued: {queuedCount}
+              </span>
+            )}
+            <Link
+              href="/staff"
+              className="rounded-md border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              Dashboard
+            </Link>
+          </div>
         </header>
+
+        {syncBanner && (
+          <div className="rounded-lg border border-emerald-700 bg-emerald-950/70 px-3 py-2 text-xs font-medium text-emerald-200">
+            {syncBanner}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
@@ -278,7 +428,11 @@ export function StaffScannerClient({
           role="status"
           aria-live="assertive"
           className={`fixed inset-0 z-50 flex flex-col items-center justify-center px-6 text-center ${
-            overlay.kind === "OK" ? "bg-emerald-600" : "bg-red-600"
+            overlay.kind === "OK"
+              ? "bg-emerald-600"
+              : overlay.kind === "QUEUED"
+                ? "bg-amber-500"
+                : "bg-red-600"
           } text-white`}
         >
           {overlay.kind === "OK" ? (
@@ -290,6 +444,13 @@ export function StaffScannerClient({
               </span>
               <p className="mt-6 text-sm text-emerald-100">
                 {overlay.roundTripMs} ms
+              </p>
+            </>
+          ) : overlay.kind === "QUEUED" ? (
+            <>
+              <p className="text-4xl font-extrabold tracking-wide">QUEUED</p>
+              <p className="mt-4 max-w-sm text-xl font-medium text-amber-50">
+                {overlay.message}
               </p>
             </>
           ) : (

@@ -68,3 +68,9 @@ Open the generated `https://...` URL on your phone, log in as `staff1@kamartaj.e
 - Ledger entries use a `UNIQUE` constraint on `(userId, mealId, type)` with `INSERT IGNORE`, so re-running state transitions never creates duplicate entries.
 - **No booking row**: A student with no `Booking` row for a meal receives neither a charge nor a rebate.
 - **Monthly statement**: `finalAmountDue = max(0, MONTHLY_FEE_PAISE - sum(REBATE))` — the final amount due can never go below `0`. Opted-in no-shows earn no rebate.
+
+## Offline Staff Scanner & Trade-offs
+
+- `/staff/scan` registers `/sw.js` to cache the scanner page and static assets so it keeps loading when Wi-Fi drops. (Service workers work best on a production build: run `npm run build && npm start`, open `/staff/scan`, then toggle **Offline** in Chrome DevTools → Network.)
+- **Why offline scans are queued**: `QR_HMAC_SECRET` must stay on the server, so the client cannot verify HMAC signatures offline. Instead, offline scans are trusted temporarily, saved with `scannedAtMs` in IndexedDB, and shown as amber **"Queued – will verify when online"**.
+- **Sync & 2-hour window**: When connectivity returns, `/api/scan/sync` verifies each token against its recorded `scannedAtMs` window and redeems atomically via `INSERT IGNORE`. Scan timestamps are restricted to the **last 2 hours** (and never in the future) to limit the replay/clock-backdating window while still covering a full meal service.
