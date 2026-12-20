@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Role } from "@/generated/prisma/client";
 import { requireRole } from "@/lib/auth";
+import { checkRateLimit, getScanRateLimitPerMinute } from "@/lib/rateLimit";
 import { scanMealToken } from "@/lib/scan";
 
 const scanRequestSchema = z.object({
@@ -13,6 +14,23 @@ export async function POST(request: Request): Promise<NextResponse> {
   const { user, errorResponse } = await requireRole(Role.STAFF);
   if (errorResponse) {
     return errorResponse;
+  }
+
+  const rateLimit = checkRateLimit(
+    `scan:staff:${user.id}`,
+    getScanRateLimitPerMinute(),
+    60_000
+  );
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        error: `Too many requests, try again in ${rateLimit.retryAfterSeconds} seconds`,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      }
+    );
   }
 
   try {

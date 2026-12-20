@@ -12,6 +12,7 @@
     "demo:serve-now": "tsx prisma/demo-serve-now.ts",
     "seed:history": "tsx prisma/seed-history.ts",
     "demo:reset": "tsx prisma/demo-reset.ts",
+    "benchmark": "tsx tests/benchmark-scan.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

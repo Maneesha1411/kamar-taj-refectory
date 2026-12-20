@@ -74,3 +74,31 @@ Open the generated `https://...` URL on your phone, log in as `staff1@kamartaj.e
 - `/staff/scan` registers `/sw.js` to cache the scanner page and static assets so it keeps loading when Wi-Fi drops. (Service workers work best on a production build: run `npm run build && npm start`, open `/staff/scan`, then toggle **Offline** in Chrome DevTools → Network.)
 - **Why offline scans are queued**: `QR_HMAC_SECRET` must stay on the server, so the client cannot verify HMAC signatures offline. Instead, offline scans are trusted temporarily, saved with `scannedAtMs` in IndexedDB, and shown as amber **"Queued – will verify when online"**.
 - **Sync & 2-hour window**: When connectivity returns, `/api/scan/sync` verifies each token against its recorded `scannedAtMs` window and redeems atomically via `INSERT IGNORE`. Scan timestamps are restricted to the **last 2 hours** (and never in the future) to limit the replay/clock-backdating window while still covering a full meal service.
+
+## Rate Limiting
+
+- `src/lib/rateLimit.ts` uses an in-memory sliding window (`POST /api/auth/login`: 5/min per IP + email; `POST /api/scan` & `/api/scan/sync`: configurable via `SCAN_RATE_LIMIT_PER_MINUTE`, default `60`/min per staff user; `POST /api/bookings/toggle`: 30/min per student).
+- **Trade-off**: In-memory rate limits reset on server restart and are not shared across multiple server instances; a multi-server production deployment would back the limiter with Redis.
+- In test environments (`NODE_ENV === "test"`), set `RATE_LIMIT_DISABLED=true` to bypass limits during unit/race tests. For benchmarks against a production build (`npm run build && npm start`), set `SCAN_RATE_LIMIT_PER_MINUTE` (or spread scans across multiple staff scanners via `npm run benchmark`).
+
+## Performance & Load Testing
+
+Benchmarked on a **developer laptop, Windows, local Docker MySQL** against a production build (`npm run build && npm start`) using 5 staff scanners, 200 unique scans, and a 100-request duplicate flood:
+
+| Scenario | Concurrency | Throughput | p50 | p95 | p99 | Failures | Duplicate flood | DB check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Realistic (5 counters) | 5 | 71.6 req/s | 69 ms | 85 ms | 96 ms | 0 | OK=1, ALREADY USED=99 | PASS |
+| Stress test | 50 | 52.3 req/s | 925 ms | 1162 ms | 1182 ms | 0 | OK=1, ALREADY USED=99 | PASS |
+
+- **Sub-100 ms realistic target**: At realistic load (5 counters), `p95 = 85 ms`, meeting the sub-100 ms scan target.
+- **Zero double redemptions**: Every run passed the DB integrity check (`OK=1, ALREADY USED=99` on the 100-request duplicate flood), confirming `INSERT IGNORE` + `UNIQUE (bookingId)` holds under load.
+- **Queueing at high concurrency**: The higher latency at concurrency 50 is queueing rather than errors, matching Little's Law (`requests in flight ≈ throughput × latency` → `50 ≈ 52 req/s × ~1 s`).
+- **Hardware sensitivity**: An earlier run showed 49 failures when the laptop was overloaded with other apps; on a clean machine there were 0 failures — results depend on hardware.
+- **How to reproduce** (PowerShell):
+  ```powershell
+  npm run build
+  $env:SCAN_RATE_LIMIT_PER_MINUTE="100"; npm start
+  # In a second terminal:
+  $env:BENCHMARK_CONCURRENCY="5"; npm run benchmark
+  $env:BENCHMARK_CONCURRENCY="50"; npm run benchmark
+  ```

@@ -8,6 +8,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
 
 const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email("Please enter a valid email address"),
@@ -26,6 +27,24 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     const { email, password } = parsed.data;
+    const clientIp = getClientIp(request);
+    const rateLimit = checkRateLimit(
+      `login:${clientIp}:${email}`,
+      5,
+      60_000
+    );
+
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Too many attempts, try again in ${rateLimit.retryAfterSeconds} seconds`,
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+        }
+      );
+    }
 
     const user = await prisma.user.findUnique({
       where: { email },
